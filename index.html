@@ -391,4 +391,128 @@ ui=()=>{mineUi();{const n=S.pots.reduce((a,b)=>a+b,0);set($('pt'),'Potions'+(n?'
  else PICKS.forEach((k,i)=>{const b=$('vt'+i),own=S.tier>i;set(b,k[0]+' pickaxe'+(own?' ✔':' · $'+k[1].toLocaleString('en-US')));b.disabled=own})};
 let last=performance.now();
 (function frame(n){const dt=Math.min(.05,(n-last)/1000);last=n;update(dt);draw();ui();requestAnimationFrame(frame)})(last);
+// ===== Little Miner: zoom limit + 5-minute mine reset + login + saving =====
+// PASTE THIS JUST ABOVE THE LINE:   let last=performance.now();
+ 
+// ---------- 1. Zoom stops at the edge of the world ----------
+const minZoom=()=>Math.min(1.6,Math.max(.35,innerWidth/(W*T),innerHeight/(H*T)));
+setZoom=z=>{ZOOM=Math.max(minZoom(),Math.min(1.6,z));fit()};
+addEventListener('resize',()=>setZoom(ZOOM));
+setZoom(ZOOM);
+ 
+// ---------- 2. The mine resets every 5 minutes ----------
+const RESET_MS=5*60*1000;
+let ME=null,nextReset=Date.now()+RESET_MS;
+function regenMine(){
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+  const d=y-SURF;let t=0;
+  if(y>=SURF){
+   if(y==H-1)t=7;
+   else{t=d>=90?8:d>=29?2:1;
+    if(d>0&&d!=29){const r=Math.random();let a=0;
+     for(const [id,p] of [[9,d>=90?.07:d>=30?.004:0],[6,d>=18?.018:0],[5,d>=9?.04:0],[4,d>=3?.07:0],[3,.09]]){a+=p;if(r<a){t=id;break}}}}}
+  world[y][x]=t;lad[y][x]=false}
+ for(let i=0;i<3;i++)world[SURF+i][MX]=0;
+ for(let i=-1;i<3;i++)lad[SURF+i][MX]=true;
+ if(P.gy>=SURF){place(MX);toast('The mine reset! You were moved back up.')}else toast('The mine has reset!');
+}
+const rt=document.createElement('div');rt.id='rt';$('hud').appendChild(rt);
+setInterval(()=>{
+ if(!ME)return;
+ if(Date.now()>=nextReset){regenMine();nextReset=Date.now()+RESET_MS;save()}
+ const s=Math.max(0,Math.ceil((nextReset-Date.now())/1000));set(rt,'Mine resets in '+fmtT(s));
+},500);
+ 
+// ---------- 3. Accounts + saving (stored in this browser) ----------
+const LS={
+ get(k){try{return localStorage.getItem(k)}catch(e){return null}},
+ set(k,v){try{localStorage.setItem(k,v);return true}catch(e){return false}},
+ del(k){try{localStorage.removeItem(k)}catch(e){}}};
+const users=()=>{try{return JSON.parse(LS.get('lm_users')||'{}')}catch(e){return{}}};
+async function hashPw(name,pw,salt){            // passwords are scrambled, never stored as plain text
+ const data=salt+'|'+name+'|'+pw;
+ if(window.crypto&&crypto.subtle){
+  const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(data));
+  return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('')}
+ let h1=0xdeadbeef,h2=0x41c6ce57;
+ for(let i=0;i<data.length;i++){const c=data.charCodeAt(i);h1=Math.imul(h1^c,2654435761);h2=Math.imul(h2^c,1597334677)}
+ h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909);
+ h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);
+ return 'x'+(h2>>>0).toString(16)+(h1>>>0).toString(16)}
+function placeAt(x,y){P.gx=P.fx=P.px=x;P.gy=P.fy=P.py=y;P.t=1;P.prog=0;P.tgt=null;P.jq=0;P.hang=0;held=[]}
+function save(){
+ if(!ME||ME=='guest')return;
+ LS.set('lm_save_'+ME,JSON.stringify({S,inv,gt:G.t,x:P.gx,y:P.gy,vin:V.in,reset:nextReset,
+  w:world.map(r=>r.join('')).join('|'),l:lad.map(r=>r.map(v=>v?1:0).join('')).join('|')}))}
+function applySave(sv){
+ Object.assign(S,sv.S);Object.assign(inv,sv.inv);G.t=sv.gt||0;
+ const wr=(sv.w||'').split('|'),lr=(sv.l||'').split('|');
+ let fresh=true;
+ if(wr.length==H&&lr.length==H&&wr[0].length==W){
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){world[y][x]=+wr[y][x];lad[y][x]=lr[y][x]=='1'}
+  nextReset=sv.reset||Date.now()+RESET_MS;fresh=false}
+ if(fresh||Date.now()>=nextReset){regenMine();nextReset=Date.now()+RESET_MS;placeAt(MX,SURF-1);return}
+ if(sv.vin){V.in=true;placeAt(11,SURF-1)}
+ else if(world[sv.y]&&world[sv.y][sv.x]===0)placeAt(sv.x,sv.y);
+ else placeAt(MX,SURF-1)}
+function start(key,name){
+ ME=key;LS.set('lm_session',key);
+ const raw=LS.get('lm_save_'+key);
+ if(raw){try{applySave(JSON.parse(raw))}catch(e){}}
+ else nextReset=Date.now()+RESET_MS;
+ $('lg').style.display='none';
+ $('acc').textContent=name+'  \u00b7  Log out';$('acc').style.display='block';
+ toast('Welcome, '+name+'!')}
+ 
+// ----- login screen (built here so no other HTML is needed) -----
+const st=document.createElement('style');st.textContent=
+'#lg{position:fixed;inset:0;z-index:100;background:#12141c;display:flex;align-items:center;justify-content:center}'+
+'#lg .c{background:#fff;border-radius:14px;padding:22px;width:min(330px,90vw);box-sizing:border-box;text-align:center}'+
+'#lg h2{margin:0 0 4px}#lg p{margin:0 0 12px;font-size:13px;color:#555}'+
+'#lg input{display:block;width:100%;box-sizing:border-box;margin:8px 0;padding:10px;font-size:16px;border:2px solid #ccc;border-radius:8px}'+
+'#lg button{width:100%;margin:5px 0;padding:10px;font-size:15px;border-radius:8px;border:2px solid #ccc;background:#f4f4f4;cursor:pointer}'+
+'#lg .go{background:#2fb457;border-color:#1f8a40;color:#fff;font-weight:bold}'+
+'#lgm{min-height:18px;color:#c0392b;font-size:13px}'+
+'#acc{display:none;position:absolute;left:8px;bottom:8px;z-index:1;padding:8px 12px;border-radius:8px;font-size:13px}';
+document.head.appendChild(st);
+const lg=document.createElement('div');lg.id='lg';
+lg.innerHTML='<div class="c"><h2>Little Miner</h2><p>Log in to save your progress</p>'+
+ '<input id="lgu" placeholder="Username" autocomplete="username" maxlength="20">'+
+ '<input id="lgp" type="password" placeholder="Password" autocomplete="current-password">'+
+ '<div id="lgm"></div><button class="go" id="lgi">Log in</button><button id="lgc">Create account</button></div>';
+document.body.appendChild(lg);
+const acc=document.createElement('button');acc.id='acc';$('stage').appendChild(acc);
+for(const ev of ['keydown','keyup'])lg.addEventListener(ev,e=>e.stopPropagation());
+const msg=t=>{$('lgm').textContent=t};
+async function doLogin(create){
+ const name=$('lgu').value.trim(),pw=$('lgp').value,key=name.toLowerCase();
+ if(!/^[\w .-]{2,20}$/.test(name)){msg('Username: 2-20 letters, numbers, spaces, _ . -');return}
+ if(pw.length<3){msg('Password must be at least 3 characters');return}
+ const U=users();
+ if(create){
+  if(U[key]){msg('That username is already taken');return}
+  const salt=Math.random().toString(36).slice(2)+Date.now().toString(36);
+  U[key]={name,salt,hash:await hashPw(key,pw,salt)};
+  if(!LS.set('lm_users',JSON.stringify(U))){msg('Saving is not available in this browser');return}
+  start(key,name)}
+ else{
+  const u=U[key];
+  if(!u||u.hash!==await hashPw(key,pw,u.salt)){msg('Wrong username or password');return}
+  start(key,u.name)}}
+$('lgi').onclick=()=>doLogin(false);$('lgc').onclick=()=>doLogin(true);
+$('lgp').addEventListener('keydown',e=>{if(e.key=='Enter')doLogin(false)});
+acc.onclick=()=>{save();LS.del('lm_session');location.reload()};
+ 
+// stay logged in on this device, and keep saving
+setInterval(save,5000);
+addEventListener('beforeunload',save);
+addEventListener('pagehide',save);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)save()});
+{const s=LS.get('lm_session'),U=users();
+ if(!LS.set('lm_test','1')){lg.style.display='none';ME='guest';toast('Saving is not available in this browser')}
+ else if(s&&U[s])start(s,U[s].name);
+ else $('lgu').focus()}
+ 
+// the game stands still until you are logged in
+const _upd=update;update=dt=>{if(!ME)return;_upd(dt)};
 </script></body></html>
