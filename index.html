@@ -515,4 +515,76 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden)save()});
  
 // the game stands still until you are logged in
 const _upd=update;update=dt=>{if(!ME)return;_upd(dt)};
+Little Miner server
+ · JS
+// Little Miner account server.   Run it with:  node server.js      (no extra packages needed)
+// Put Little_Miner.html in the same folder: the server shows it as your game website.
+const http=require('http'),fs=require('fs'),path=require('path'),crypto=require('crypto');
+const PORT=process.env.PORT||3000;
+const DATA=process.env.DATA_FILE||path.join(__dirname,'data.json');   // all accounts + saves live in this file
+const GAME=path.join(__dirname,'Little_Miner.html');
+ 
+let db={users:{},tokens:{}};
+try{db=JSON.parse(fs.readFileSync(DATA,'utf8'))}catch(e){}
+let dirty=false;
+function persist(){if(!dirty)return;dirty=false;fs.writeFileSync(DATA+'.tmp',JSON.stringify(db));fs.renameSync(DATA+'.tmp',DATA)}
+setInterval(persist,2000);
+for(const s of ['SIGINT','SIGTERM'])process.on(s,()=>{persist();process.exit()});
+ 
+const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
+const scrypt=(pw,salt)=>new Promise((ok,no)=>crypto.scrypt(pw,salt,64,(e,k)=>e?no(e):ok(k)));
+const send=(res,code,obj)=>{res.writeHead(code,{'Content-Type':'application/json','Access-Control-Allow-Origin':'*',
+ 'Access-Control-Allow-Headers':'Content-Type, Authorization','Access-Control-Allow-Methods':'GET, POST, PUT, OPTIONS'});res.end(code==204?'':JSON.stringify(obj))};
+const readBody=req=>new Promise((ok,no)=>{let b='',n=0;req.on('data',c=>{n+=c.length;if(n>400000){no(new Error('Too big'));req.destroy()}else b+=c});
+ req.on('end',()=>{try{ok(JSON.parse(b||'{}'))}catch(e){no(new Error('Bad request'))}})});
+ 
+// slows down password guessing: 10 tries per minute per address
+let hits={};setInterval(()=>{hits={}},60000);
+const tooMany=ip=>(hits[ip]=(hits[ip]||0)+1)>10;
+ 
+function newToken(user){const t=crypto.randomBytes(32).toString('hex');db.tokens[sha(t)]={u:user,exp:Date.now()+90*864e5};dirty=true;return t}
+function who(req){const m=/^Bearer (\w+)$/.exec(req.headers.authorization||'');const r=m&&db.tokens[sha(m[1])];
+ return r&&r.exp>Date.now()&&db.users[r.u]?r.u:null}
+ 
+http.createServer(async(req,res)=>{
+ try{
+  const url=req.url.split('?')[0];
+  const ip=String(req.headers['x-forwarded-for']||req.socket.remoteAddress).split(',')[0].trim();
+  if(req.method=='OPTIONS')return send(res,204);
+  if(req.method=='GET'&&(url=='/'||url=='/Little_Miner.html')){
+   return fs.readFile(GAME,(e,d)=>{if(e){res.writeHead(404);return res.end('Put Little_Miner.html next to server.js')}
+    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});res.end(d)})}
+ 
+  if(url=='/api/register'||url=='/api/login'){
+   if(req.method!='POST')return send(res,405,{error:'Use POST'});
+   if(tooMany(ip))return send(res,429,{error:'Too many tries. Wait a minute.'});
+   const {name,pw}=await readBody(req);
+   if(typeof name!='string'||!/^[\w .-]{2,20}$/.test(name))return send(res,400,{error:'Username: 2-20 letters, numbers, spaces, _ . -'});
+   if(typeof pw!='string'||pw.length<6||pw.length>100)return send(res,400,{error:'Password must be 6 or more characters'});
+   const key=name.toLowerCase();
+   if(url=='/api/register'){
+    if(db.users[key])return send(res,409,{error:'That username is already taken'});
+    const salt=crypto.randomBytes(16).toString('hex');
+    db.users[key]={name,salt,hash:(await scrypt(pw,salt)).toString('hex'),save:null,rev:0};
+    return send(res,200,{token:newToken(key),name})}
+   const u=db.users[key];
+   const ok=u&&crypto.timingSafeEqual(await scrypt(pw,u.salt),Buffer.from(u.hash,'hex'));
+   if(!ok)return send(res,401,{error:'Wrong username or password'});
+   return send(res,200,{token:newToken(key),name:u.name})}
+ 
+  const user=who(req);
+  if(!user)return send(res,401,{error:'Please log in again'});
+  if(url=='/api/save'&&req.method=='GET')return send(res,200,{save:db.users[user].save,rev:db.users[user].rev||0});
+  if(url=='/api/save'&&req.method=='PUT'){
+   const {save,base}=await readBody(req);
+   const u=db.users[user];
+   if(!save||typeof save!='object')return send(res,400,{error:'Bad save'});
+   // if another device saved since this one loaded, refuse, so an old screen can never overwrite newer progress
+   if(typeof base=='number'&&base!==(u.rev||0))return send(res,409,{error:'This account was used on another device. Log in again to load your latest save.'});
+   u.save=save;u.rev=(u.rev||0)+1;dirty=true;return send(res,200,{ok:true,rev:u.rev})}
+  if(url=='/api/logout'&&req.method=='POST'){
+   const m=/^Bearer (\w+)$/.exec(req.headers.authorization||'');delete db.tokens[sha(m[1])];dirty=true;return send(res,200,{ok:true})}
+  send(res,404,{error:'Not found'})
+ }catch(e){send(res,400,{error:e.message||'Error'})}
+}).listen(PORT,()=>console.log('Little Miner server running on port '+PORT));
 </script></body></html>
